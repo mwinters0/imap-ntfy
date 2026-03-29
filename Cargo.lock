@@ -727,7 +727,6 @@ dependencies = [
  "native-tls",
  "reqwest",
  "rusqlite",
- "serde",
  "serde_json",
 ]
 
