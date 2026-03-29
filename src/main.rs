@@ -10,17 +10,18 @@ use std::net::TcpStream;
 
 #[derive(Debug)]
 struct Config {
-    imap_host:     String,
-    imap_port:     u16,
-    imap_user:     String,
-    imap_pass:     String,
-    imap_mailbox:  String,
-    imap_flag:     String,
-    ntfy_endpoint: String,
-    ntfy_bearer:   String,
-    ntfy_topic:    String,
-    ntfy_priority: u16,
-    db_path:       String,
+    imap_host:      String,
+    imap_port:      u16,
+    imap_user:      String,
+    imap_pass:      String,
+    imap_mailbox:   String,
+    imap_flag:      String,
+    ntfy_endpoint:  String,
+    ntfy_bearer:    String,
+    ntfy_topic:     String,
+    ntfy_priority:  u16,
+    db_path:        String,
+    output_verbose: bool,
 }
 
 fn load_config() -> Result<Config> {
@@ -41,17 +42,18 @@ fn load_config() -> Result<Config> {
         .context("NTFY_PRIORITY_INT must be a valid number (1–5)")?;
 
     Ok(Config {
-        imap_host:     require("IMAP_HOST")?,
-        imap_port:     imap_port.min(65535).max(1),
-        imap_user:     require("IMAP_USER")?,
-        imap_pass:     require("IMAP_PASS")?,
-        imap_mailbox:  optional("IMAP_MAILBOX", "INBOX"),
-        imap_flag:     require("IMAP_FLAG")?,
-        ntfy_endpoint: require("NTFY_ENDPOINT")?,
-        ntfy_bearer:   require("NTFY_BEARER")?,
-        ntfy_topic:    require("NTFY_TOPIC")?,
-        ntfy_priority: ntfy_priority.min(5).max(0),
-        db_path:       optional("DB_PATH", "processed_emails.db"),
+        imap_host:      require("IMAP_HOST")?,
+        imap_port:      imap_port.min(65535).max(1),
+        imap_user:      require("IMAP_USER")?,
+        imap_pass:      require("IMAP_PASS")?,
+        imap_mailbox:   optional("IMAP_MAILBOX", "INBOX"),
+        imap_flag:      require("IMAP_FLAG")?,
+        ntfy_endpoint:  require("NTFY_ENDPOINT")?,
+        ntfy_bearer:    require("NTFY_BEARER")?,
+        ntfy_topic:     require("NTFY_TOPIC")?,
+        ntfy_priority:  ntfy_priority.min(5).max(0),
+        db_path:        optional("DB_PATH", "processed_emails.db"),
+        output_verbose: env::var("OUTPUT_VERBOSE").is_ok(), // any value = verbose
     })
 }
 
@@ -148,7 +150,9 @@ fn post_notification(cfg: &Config, subject: &str, sender: &str) -> Result<()> {
 
 fn main() -> Result<()> {
     let cfg = load_config()?;
-    println!("Loaded config: {:?}", cfg);
+    if cfg.output_verbose {
+        println!("Loaded config: {:?}", cfg);
+    }
     let conn = open_db(&cfg)?;
 
     let mut session = connect_imap(&cfg)?;

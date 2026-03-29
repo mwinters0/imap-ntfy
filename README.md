@@ -3,6 +3,7 @@
 Flagged IMAP emails -> [ntfy](https://github.com/binwiederhier/ntfy).  Pairs nicely with [Stalwart](https://github.com/stalwartlabs/stalwart) and [putsieve.sh](https://codeberg.org/mwinters/putsieve.sh).
 
 (Because n8n [doesn't support IMAP flags](https://community.n8n.io/t/feature-request-imap-enhanced-trigger-node-with-custom-flag-keyword-support/269045)).
+
 ```shell
 export IMAP_HOST="mail.example.com"
 # default
@@ -17,6 +18,11 @@ export NTFY_TOPIC="foo"
 # default
 #export NTFY_PRIORITY=3
 export DB_PATH="foo.sqlite"
+export OUTPUT_VERBOSE="true"
 
 ./imap-ntfy
+```
+or
+```shell
+podman pull quay.io/mwinters0/imap-ntfy:0.1.0-001
 ```
