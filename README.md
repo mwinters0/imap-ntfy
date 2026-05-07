@@ -11,7 +11,10 @@ export IMAP_HOST="mail.example.com"
 export IMAP_USER="you"
 export IMAP_PASS="secret"
 export IMAP_FLAG="myflag"
+# single-folder mode (default)
 export IMAP_MAILBOX="INBOX/foo"
+# or scan all folders instead
+#export IMAP_ALL_MAILBOXES="true"
 export NTFY_ENDPOINT="https://ntfy.example.com"
 export NTFY_BEARER="tk_abcdefg"
 export NTFY_TOPIC="foo"

@@ -10,18 +10,19 @@ use std::net::TcpStream;
 
 #[derive(Debug)]
 struct Config {
-    imap_host:      String,
-    imap_port:      u16,
-    imap_user:      String,
-    imap_pass:      String,
-    imap_mailbox:   String,
-    imap_flag:      String,
-    ntfy_endpoint:  String,
-    ntfy_bearer:    String,
-    ntfy_topic:     String,
-    ntfy_priority:  u16,
-    db_path:        String,
-    output_verbose: bool,
+    imap_host:          String,
+    imap_port:          u16,
+    imap_user:          String,
+    imap_pass:          String,
+    imap_mailbox:       String,
+    imap_flag:          String,
+    imap_all_mailboxes: bool,
+    ntfy_endpoint:      String,
+    ntfy_bearer:        String,
+    ntfy_topic:         String,
+    ntfy_priority:      u16,
+    db_path:            String,
+    output_verbose:     bool,
 }
 
 fn load_config() -> Result<Config> {
@@ -42,18 +43,19 @@ fn load_config() -> Result<Config> {
         .context("NTFY_PRIORITY_INT must be a valid number (1–5)")?;
 
     Ok(Config {
-        imap_host:      require("IMAP_HOST")?,
-        imap_port:      imap_port.min(65535).max(1),
-        imap_user:      require("IMAP_USER")?,
-        imap_pass:      require("IMAP_PASS")?,
-        imap_mailbox:   optional("IMAP_MAILBOX", "INBOX"),
-        imap_flag:      require("IMAP_FLAG")?,
-        ntfy_endpoint:  require("NTFY_ENDPOINT")?,
-        ntfy_bearer:    require("NTFY_BEARER")?,
-        ntfy_topic:     require("NTFY_TOPIC")?,
-        ntfy_priority:  ntfy_priority.min(5).max(0),
-        db_path:        optional("DB_PATH", "processed_emails.db"),
-        output_verbose: env::var("OUTPUT_VERBOSE").is_ok(), // any value = verbose
+        imap_host:          require("IMAP_HOST")?,
+        imap_port:          imap_port.min(65535).max(1),
+        imap_user:          require("IMAP_USER")?,
+        imap_pass:          require("IMAP_PASS")?,
+        imap_mailbox:       optional("IMAP_MAILBOX", "INBOX"),
+        imap_flag:          require("IMAP_FLAG")?,
+        imap_all_mailboxes: env::var("IMAP_ALL_MAILBOXES").is_ok(),
+        ntfy_endpoint:      require("NTFY_ENDPOINT")?,
+        ntfy_bearer:        require("NTFY_BEARER")?,
+        ntfy_topic:         require("NTFY_TOPIC")?,
+        ntfy_priority:      ntfy_priority.min(5).max(0),
+        db_path:            optional("DB_PATH", "processed_emails.db"),
+        output_verbose:     env::var("OUTPUT_VERBOSE").is_ok(),
     })
 }
 
@@ -146,64 +148,62 @@ fn post_notification(cfg: &Config, subject: &str, sender: &str) -> Result<()> {
     Ok(())
 }
 
-// -- MAIN
+// -- Processing
 
-fn main() -> Result<()> {
-    let cfg = load_config()?;
-    if cfg.output_verbose {
-        println!("Loaded config: {:?}", cfg);
-    }
-    let conn = open_db(&cfg)?;
-
-    let mut session = connect_imap(&cfg)?;
+fn process_mailbox(
+    cfg: &Config,
+    conn: &Connection,
+    session: &mut ImapSession,
+    mailbox: &str,
+) -> Result<()> {
     session
-        .select(&cfg.imap_mailbox)
-        .with_context(|| format!("Cannot SELECT mailbox '{}'", cfg.imap_mailbox))?;
+        .select(mailbox)
+        .with_context(|| format!("Cannot SELECT mailbox '{mailbox}'"))?;
 
-    // Search for unseen messages with the flag
     let query = format!("UNSEEN KEYWORD {}", cfg.imap_flag);
     let uids = session
         .uid_search(&query)
-        .with_context(|| format!("IMAP UID SEARCH failed for flag '{}'", cfg.imap_flag))?;
+        .with_context(|| format!("IMAP UID SEARCH failed for flag '{}' in '{mailbox}'", cfg.imap_flag))?;
 
     if uids.is_empty() {
-        println!("No new messages with flag '{}' found.", cfg.imap_flag);
-        session.logout().ok();
+        if cfg.output_verbose {
+            println!("[{mailbox}] No new messages with flag '{}'.", cfg.imap_flag);
+        }
         return Ok(());
     }
 
-    println!("Found {} new message(s) with flag '{}'.", uids.len(), cfg.imap_flag);
+    println!("[{mailbox}] Found {} new message(s) with flag '{}'.", uids.len(), cfg.imap_flag);
 
     for uid in &uids {
         let uid_str = uid.to_string();
 
-        // Fetch RFC 2822 headers + body for this UID
-        // TODO: Don't need to fetch / parse the whole body
         let fetch_result = session
             .uid_fetch(&uid_str, "RFC822")
-            .with_context(|| format!("Failed to fetch UID {uid}"))?;
+            .with_context(|| format!("Failed to fetch UID {uid} in '{mailbox}'"))?;
 
         for msg in fetch_result.iter() {
             let raw = match msg.body() {
                 Some(b) => b,
                 None => {
-                    eprintln!("UID {uid}: no body returned, skipping.");
+                    eprintln!("[{mailbox}] UID {uid}: no body returned, skipping.");
                     continue;
                 }
             };
 
             let parsed = parse_mail(raw)
-                .with_context(|| format!("UID {uid}: failed to parse email"))?;
+                .with_context(|| format!("[{mailbox}] UID {uid}: failed to parse email"))?;
             let headers = &parsed.headers;
 
-            // Extract Message-ID (used as the deduplication key)
+            // Message-ID is the folder-independent deduplication key.
+            // For the rare case where a message has no Message-ID, fall back to a
+            // location-scoped key; cross-folder dedup won't work for those messages.
             let message_id = headers
                 .get_first_value("Message-ID")
-                .unwrap_or_else(|| format!("uid:{uid}"));   // fallback if missing
+                .unwrap_or_else(|| format!("uid:{uid}@{mailbox}"));
             let message_id = message_id.trim().to_string();
 
-            if check_already_processed(&conn, &message_id)? {
-                println!("UID {uid} (Message-ID: {message_id}) already processed, skipping.");
+            if check_already_processed(conn, &message_id)? {
+                println!("[{mailbox}] UID {uid} (Message-ID: {message_id}) already processed, skipping.");
                 continue;
             }
 
@@ -214,23 +214,52 @@ fn main() -> Result<()> {
                 .get_first_value("From")
                 .unwrap_or_default();
             println!(
-                "Processing UID {uid}\n  Message-ID: {message_id}\n  From:       {from}\n  Subject:    {subject}"
+                "[{mailbox}] Processing UID {uid}\n  Message-ID: {message_id}\n  From:       {from}\n  Subject:    {subject}"
             );
 
-            // POST
-            match post_notification(&cfg, &subject, &from) {
-                Ok(()) => println!("  POST succeeded."),
-                Err(e) => {
-                    eprintln!("  Error: {e}");
-                    session.logout().ok();
-                    return Err(e);
-                }
-            }
-            mark_processed(&conn, &message_id)
-                .with_context(|| format!("UID {uid}: could not write to database"))?;
+            post_notification(cfg, &subject, &from)
+                .with_context(|| format!("[{mailbox}] UID {uid}: POST failed"))?;
+
+            println!("  POST succeeded.");
+
+            mark_processed(conn, &message_id)
+                .with_context(|| format!("[{mailbox}] UID {uid}: could not write to database"))?;
 
             println!("  Marked as processed in database.");
         }
+    }
+
+    Ok(())
+}
+
+// -- MAIN
+
+fn main() -> Result<()> {
+    let cfg = load_config()?;
+    if cfg.output_verbose {
+        println!("Loaded config: {:?}", cfg);
+    }
+    let conn = open_db(&cfg)?;
+
+    let mut session = connect_imap(&cfg)?;
+
+    if cfg.imap_all_mailboxes {
+        let mailboxes = session
+            .list(None, Some("*"))
+            .context("Failed to list IMAP mailboxes")?;
+        let names: Vec<String> = mailboxes.iter().map(|mb| mb.name().to_string()).collect();
+
+        if cfg.output_verbose {
+            println!("Found {} mailbox(es): {:?}", names.len(), names);
+        }
+
+        for name in &names {
+            if let Err(e) = process_mailbox(&cfg, &conn, &mut session, name) {
+                eprintln!("Error processing mailbox '{name}': {e}");
+            }
+        }
+    } else {
+        process_mailbox(&cfg, &conn, &mut session, &cfg.imap_mailbox.clone())?;
     }
 
     session.logout().ok();
